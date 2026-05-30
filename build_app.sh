@@ -273,6 +273,10 @@ find_python() {
     for version in "${PREFERRED_VERSIONS[@]}"; do
         # Check Apple Silicon Homebrew
         local apple_path="${HOMEBREW_APPLE/VERSION/$version}"
+        # Homebrew may only install python3.X (not unversioned python3)
+        if [ ! -x "$apple_path" ]; then
+            apple_path="${apple_path}${version}"
+        fi
         if [ -x "$apple_path" ]; then
             if test_python_tkinter "$apple_path"; then
                 DETECTED_PYTHON="$apple_path"
@@ -285,6 +289,9 @@ find_python() {
         
         # Check Intel Homebrew
         local intel_path="${HOMEBREW_INTEL/VERSION/$version}"
+        if [ ! -x "$intel_path" ]; then
+            intel_path="${intel_path}${version}"
+        fi
         if [ -x "$intel_path" ]; then
             if test_python_tkinter "$intel_path"; then
                 DETECTED_PYTHON="$intel_path"
@@ -1053,24 +1060,50 @@ bundle_dependencies() {
         print_info "Install with: brew install tcl-tk"
     fi
     
+    # --- Detect architecture for binary downloads ---
+    FFMPEG_ARCH=$(uname -m)
+    if [ "$FFMPEG_ARCH" = "arm64" ]; then
+        # evermeet.cx does not provide ARM64 builds; use shaka-project static binaries
+        FFMPEG_URL="https://github.com/shaka-project/static-ffmpeg-binaries/releases/latest/download/ffmpeg-osx-arm64"
+        FFPROBE_URL="https://github.com/shaka-project/static-ffmpeg-binaries/releases/latest/download/ffprobe-osx-arm64"
+        FFMPEG_ARCHIVE=false
+        print_info "Using ARM64 static ffmpeg from shaka-project"
+    else
+        # Intel macOS — use evermeet.cx static builds
+        FFMPEG_URL="https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip"
+        FFPROBE_URL="https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
+        FFMPEG_ARCHIVE=true
+    fi
+
     # --- Install FFmpeg ---
     echo ""
     echo "Downloading static ffmpeg..."
-    if curl -L --progress-bar "https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip" -o ffmpeg.zip; then
-        unzip -q ffmpeg.zip
-
-        if [ -f "ffmpeg" ]; then
-            cp ffmpeg "$RESOURCES_DIR/ffmpeg"
-            chmod +x "$RESOURCES_DIR/ffmpeg"
-            print_success "FFmpeg installed ($(ls -lh "$RESOURCES_DIR/ffmpeg" | awk '{print $5}'))"
+    if [ "$FFMPEG_ARCHIVE" = true ]; then
+        # Intel: download zip and extract
+        if curl -L --progress-bar "$FFMPEG_URL" -o ffmpeg.zip; then
+            unzip -q ffmpeg.zip
         else
-            print_error "FFmpeg not found in zip"
+            print_error "FFmpeg download failed"
             cd /
             rm -rf "$TEMP_DIR"
             return 1
         fi
     else
-        print_error "FFmpeg download failed"
+        # ARM64: download binary directly
+        if ! curl -L --progress-bar "$FFMPEG_URL" -o ffmpeg; then
+            print_error "FFmpeg download failed"
+            cd /
+            rm -rf "$TEMP_DIR"
+            return 1
+        fi
+    fi
+
+    if [ -f "ffmpeg" ]; then
+        cp ffmpeg "$RESOURCES_DIR/ffmpeg"
+        chmod +x "$RESOURCES_DIR/ffmpeg"
+        print_success "FFmpeg installed ($(ls -lh "$RESOURCES_DIR/ffmpeg" | awk '{print $5}'))"
+    else
+        print_error "FFmpeg not found after download"
         cd /
         rm -rf "$TEMP_DIR"
         return 1
@@ -1079,18 +1112,24 @@ bundle_dependencies() {
     # --- Install FFprobe ---
     echo ""
     echo "Downloading static ffprobe..."
-    if curl -L --progress-bar "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip" -o ffprobe.zip; then
-        unzip -q ffprobe.zip
-
-        if [ -f "ffprobe" ]; then
-            cp ffprobe "$RESOURCES_DIR/ffprobe"
-            chmod +x "$RESOURCES_DIR/ffprobe"
-            print_success "FFprobe installed ($(ls -lh "$RESOURCES_DIR/ffprobe" | awk '{print $5}'))"
+    if [ "$FFMPEG_ARCHIVE" = true ]; then
+        if curl -L --progress-bar "$FFPROBE_URL" -o ffprobe.zip; then
+            unzip -q ffprobe.zip
         else
-            print_warning "FFprobe not found in zip (non-critical)"
+            print_warning "FFprobe download failed (non-critical)"
         fi
     else
-        print_warning "FFprobe download failed (non-critical)"
+        if ! curl -L --progress-bar "$FFPROBE_URL" -o ffprobe; then
+            print_warning "FFprobe download failed (non-critical)"
+        fi
+    fi
+
+    if [ -f "ffprobe" ]; then
+        cp ffprobe "$RESOURCES_DIR/ffprobe"
+        chmod +x "$RESOURCES_DIR/ffprobe"
+        print_success "FFprobe installed ($(ls -lh "$RESOURCES_DIR/ffprobe" | awk '{print $5}'))"
+    else
+        print_warning "FFprobe not found after download (non-critical)"
     fi
     
     # --- Install Deno ---
